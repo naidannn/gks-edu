@@ -3,6 +3,7 @@ import { DocStage, DocumentStatus, PaymentStatus, type Prisma, WorkTaskStatus } 
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { CasesService } from '../cases/cases.service.js';
 import { nextAction } from '../cases/next-action.js';
+import { stagePlan } from '../cases/stage-plan.js';
 import { CaseDocumentsService } from '../documents/case-documents.service.js';
 import { DEADLINE_WARNING_MS, liveCase } from './client-cases.js';
 import { ClientsService } from './clients.service.js';
@@ -57,6 +58,13 @@ const WORKSPACE_CASE_INCLUDE = {
   invitation: { select: { id: true, issuedAt: true, receivedAt: true } },
   visaCase: { select: { id: true, status: true, appointmentAt: true, visaNumber: true, decidedAt: true } },
   departurePlan: { select: { id: true, departureAt: true } },
+  // An extra school runs as its own case beside a GKS one (1G-32); each side
+  // names the other so the screen can link them.
+  parentCase: { select: { id: true, code: true, serviceType: true, stage: true } },
+  extraCases: {
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, code: true, serviceType: true, stage: true, university: { select: { id: true, nameMn: true, nameEn: true } } },
+  },
   transitions: {
     orderBy: { createdAt: 'desc' },
     take: 50,
@@ -236,8 +244,9 @@ export class ClientWorkspaceService {
   // ─── Internals ─────────────────────────────────────────────────────────────
 
   private async decorate<T extends Prisma.CaseGetPayload<{ include: typeof WORKSPACE_CASE_INCLUDE }>>(row: T) {
-    const [journey, admissionDocs, visaDocs] = await Promise.all([
-      this.cases.journey(row.serviceType),
+    const covered = row.parentCaseId !== null;
+    const journey = this.cases.journey(row.serviceType, covered);
+    const [admissionDocs, visaDocs] = await Promise.all([
       this.documents.progress(row.id, DocStage.ADMISSION),
       this.documents.progress(row.id, DocStage.VISA),
     ]);
@@ -252,6 +261,15 @@ export class ClientWorkspaceService {
       application: applications.find((application) => application.isPrimary) ?? null,
       parallelApplications: applications.filter((application) => !application.isPrimary),
       journey,
+      // The buttons the process tab draws (1G-31). The trail is capped at 50
+      // rows, far more than any case has walked.
+      stagePlan: stagePlan({
+        serviceType: row.serviceType,
+        stage: row.stage,
+        covered,
+        transitions: row.transitions,
+        liveExtraCases: row.extraCases.filter((extra) => extra.stage !== 'CANCELLED').length,
+      }),
       /**
        * How far along the service is, as the position of the stage in this
        * service's own flow. A case that has stepped off the main line

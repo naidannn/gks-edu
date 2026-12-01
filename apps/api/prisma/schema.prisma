@@ -1315,6 +1315,9 @@ enum CaseStage {
   // GKS scholarship only.
   GKS_ROUND1_PASSED
   GKS_ROUND2_PASSED
+  /// GKS only: the scholarship was not awarded at some round. The GKS line ends
+  /// here; an extra school the contract covers runs as its own linked case.
+  GKS_NOT_SELECTED
   VISA
   VISA_APPROVED
   BALANCE_PAID
@@ -1413,6 +1416,14 @@ model Case {
 
   stage CaseStage @default(CONTRACT_DRAFT)
 
+  /// Set on an extra school run beside a GKS case: the GKS contract (§3.11)
+  /// covers it, so this case has no contract or payments of its own and its
+  /// line starts at `DOCUMENTS`. The two run independently — the student may
+  /// leave for the extra school while the scholarship carries on.
+  parentCaseId String? @db.Uuid
+  parentCase   Case?   @relation("CaseExtraSchools", fields: [parentCaseId], references: [id], onDelete: SetNull)
+  extraCases   Case[]  @relation("CaseExtraSchools")
+
   assignedConsultantId String? @db.Uuid
   assignedConsultant   User?   @relation("CaseConsultant", fields: [assignedConsultantId], references: [id], onDelete: SetNull)
   assignedDocOfficerId String? @db.Uuid
@@ -1454,6 +1465,7 @@ model Case {
   @@index([assignedDocOfficerId])
   /// The deadline countdown groups live cases by their intake round (1M).
   @@index([intakeId])
+  @@index([parentCaseId])
   @@map("cases")
 }
 

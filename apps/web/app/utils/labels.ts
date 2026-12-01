@@ -444,6 +444,7 @@ export const CASE_STAGE_LABELS: Record<CaseStage, string> = {
   INVITATION_RECEIVED: 'Урилга хүлээн авсан',
   GKS_ROUND1_PASSED: 'Тэтгэлэг 1-р шат нэвтэрсэн',
   GKS_ROUND2_PASSED: 'Тэтгэлэг 2-р шат нэвтэрсэн',
+  GKS_NOT_SELECTED: 'Тэтгэлэгт тэнцээгүй',
   VISA: 'Виз хүсэлт гаргасан',
   VISA_APPROVED: 'Виз гарсан',
   BALANCE_PAID: 'Үлдэгдэл төлсөн',
@@ -453,7 +454,7 @@ export const CASE_STAGE_LABELS: Record<CaseStage, string> = {
   COMPLETED: 'Дууссан',
   ON_HOLD: 'Түр зогссон',
   CANCELLED: 'Цуцлагдсан',
-  REJECTED: 'Татгалзсан',
+  REJECTED: 'Хаагдсан',
 };
 
 /**
@@ -479,6 +480,7 @@ export const CASE_STAGE_TONE: Record<CaseStage, BadgeTone> = {
   INVITATION_RECEIVED: 'info',
   GKS_ROUND1_PASSED: 'info',
   GKS_ROUND2_PASSED: 'info',
+  GKS_NOT_SELECTED: 'warning',
   VISA: 'info',
   VISA_APPROVED: 'info',
   BALANCE_PAID: 'info',

@@ -40,6 +40,7 @@ const CASE_STAGE_LABELS: Record<CaseStage, string> = {
   [CaseStage.INVITATION_RECEIVED]: 'Урилга хүлээн авсан',
   [CaseStage.GKS_ROUND1_PASSED]: 'Тэтгэлэг 1-р шат нэвтэрсэн',
   [CaseStage.GKS_ROUND2_PASSED]: 'Тэтгэлэг 2-р шат нэвтэрсэн',
+  [CaseStage.GKS_NOT_SELECTED]: 'Тэтгэлэгт тэнцээгүй',
   [CaseStage.VISA]: 'Виз хүсэлт гаргасан',
   [CaseStage.VISA_APPROVED]: 'Виз гарсан',
   [CaseStage.BALANCE_PAID]: 'Үлдэгдэл төлсөн',
@@ -49,7 +50,7 @@ const CASE_STAGE_LABELS: Record<CaseStage, string> = {
   [CaseStage.COMPLETED]: 'Дууссан',
   [CaseStage.ON_HOLD]: 'Түр зогссон',
   [CaseStage.CANCELLED]: 'Цуцлагдсан',
-  [CaseStage.REJECTED]: 'Татгалзсан',
+  [CaseStage.REJECTED]: 'Хаагдсан',
 };
 
 const ROLE_LABELS: Record<Role, string> = {

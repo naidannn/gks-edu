@@ -29,6 +29,9 @@ export const ACTIVE_STAGES: CaseStage[] = [
   CaseStage.INVITATION_RECEIVED,
   CaseStage.GKS_ROUND1_PASSED,
   CaseStage.GKS_ROUND2_PASSED,
+  // The scholarship was refused but the contract still owes the extra school
+  // (§3.11) until the office closes the case.
+  CaseStage.GKS_NOT_SELECTED,
   CaseStage.VISA,
   CaseStage.VISA_APPROVED,
   CaseStage.BALANCE_PAID,

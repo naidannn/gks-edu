@@ -487,7 +487,9 @@ export class ApplicationsService {
    * over, by moving it to `REJECTED` deliberately from `ON_HOLD`.
    */
   private caseStageFor(decision: ApplicationDecision, round: number, isGks: boolean): CaseStage | null {
-    if (decision === ApplicationDecision.FAILED) return CaseStage.ON_HOLD;
+    // A refused scholarship ends the GKS line at a stage that says so (1G-31);
+    // the extra school runs as its own case and is unaffected.
+    if (decision === ApplicationDecision.FAILED) return isGks ? CaseStage.GKS_NOT_SELECTED : CaseStage.ON_HOLD;
     if (decision !== ApplicationDecision.PASSED) return null;
     if (!isGks) return CaseStage.ADMITTED;
     return round === 1 ? CaseStage.GKS_ROUND1_PASSED : CaseStage.GKS_ROUND2_PASSED;

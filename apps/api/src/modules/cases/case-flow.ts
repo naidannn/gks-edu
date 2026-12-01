@@ -43,6 +43,49 @@ export const CASE_FLOWS: Record<ServiceType, CaseStage[]> = {
   ],
 };
 
+/**
+ * The GKS stages a scholarship decision is pending at — from any of them the
+ * office may record that the scholarship was not awarded (`GKS_NOT_SELECTED`).
+ * GKS-U on the embassy track decides in three rounds, the university track in
+ * two; a failure can land after any of them.
+ */
+export const GKS_DECISION_STAGES: CaseStage[] = [
+  CaseStage.APPLICATION_SUBMITTED,
+  CaseStage.GKS_ROUND1_PASSED,
+  CaseStage.GKS_ROUND2_PASSED,
+];
+
+/** The services an extra school beside a GKS case may run as. */
+export const EXTRA_SCHOOL_SERVICES: ServiceType[] = [
+  ServiceType.LANGUAGE_PREP,
+  ServiceType.BACHELOR,
+  ServiceType.MASTER,
+  ServiceType.PHD,
+];
+
+/**
+ * Stages an extra-school case never stands at. It is covered by its GKS
+ * case's contract (§3.11), so the contract, the prepayment and the balance —
+ * three stages only money or a signature can reach — belong to that case, and
+ * this one starts at `DOCUMENTS`.
+ */
+const COVERED_SKIPS = new Set<CaseStage>([
+  CaseStage.CONTRACT_DRAFT,
+  CaseStage.CONTRACT_SIGNED,
+  CaseStage.PREPAYMENT_PAID,
+  CaseStage.BALANCE_PAID,
+]);
+
+/**
+ * The line one case walks: its service's flow, or — for an extra school run
+ * under a GKS contract (`parentCaseId` set) — the same flow without the money
+ * stages its parent already carries.
+ */
+export function caseLine(serviceType: ServiceType, covered = false): CaseStage[] {
+  const stages = CASE_FLOWS[serviceType];
+  return covered ? stages.filter((stage) => !COVERED_SKIPS.has(stage)) : stages;
+}
+
 /** Only `PaymentsService.confirmPayment` / `ContractsService.sign` may make these — never a manual staff click. */
 export const SYSTEM_ONLY_TARGETS = new Set<CaseStage>([CaseStage.CONTRACT_SIGNED, CaseStage.PREPAYMENT_PAID, CaseStage.BALANCE_PAID]);
 
@@ -85,6 +128,40 @@ export function buildCaseFlowDefinitions(): Prisma.CaseFlowDefinitionCreateManyI
       }
     });
 
+    // GKS: the scholarship can be refused after any round. The refusal is not
+    // a pause (ON_HOLD said nothing about what happened); it ends the GKS line
+    // at a stage of its own, from which the office closes the case or pauses it.
+    if (serviceType === ServiceType.GKS_SCHOLARSHIP) {
+      for (const fromStage of GKS_DECISION_STAGES) {
+        rows.push({
+          serviceType,
+          fromStage,
+          toStage: CaseStage.GKS_NOT_SELECTED,
+          allowedRoles: FLOW_STAFF_ROLES,
+          isSystemOnly: false,
+          sortOrder: 902,
+        });
+      }
+      for (const escape of ESCAPE_STAGES) {
+        rows.push({
+          serviceType,
+          fromStage: CaseStage.GKS_NOT_SELECTED,
+          toStage: escape,
+          allowedRoles: FLOW_STAFF_ROLES,
+          isSystemOnly: false,
+          sortOrder: 900,
+        });
+      }
+      rows.push({
+        serviceType,
+        fromStage: CaseStage.ON_HOLD,
+        toStage: CaseStage.GKS_NOT_SELECTED,
+        allowedRoles: FLOW_STAFF_ROLES,
+        isSystemOnly: false,
+        sortOrder: 901,
+      });
+    }
+
     // A staff member decides where a paused case resumes — but only among the
     // stages a case can stand in without something having happened first
     // (1N-06). A resume edge into a system-only target would let a consultant
@@ -117,8 +194,13 @@ export function buildCaseFlowDefinitions(): Prisma.CaseFlowDefinitionCreateManyI
  * walking the edges, without a query per hop. Escapes sit off the line, so
  * `REJECTED`/`ON_HOLD`/`CANCELLED` come back null and keep their own handling.
  */
-export function mainLineForward(serviceType: ServiceType, fromStage: CaseStage, toStage: CaseStage): CaseStage[] | null {
-  const stages = CASE_FLOWS[serviceType];
+export function mainLineForward(
+  serviceType: ServiceType,
+  fromStage: CaseStage,
+  toStage: CaseStage,
+  covered = false,
+): CaseStage[] | null {
+  const stages = caseLine(serviceType, covered);
   const from = stages.indexOf(fromStage);
   const to = stages.indexOf(toStage);
   if (from < 0 || to <= from) return null;

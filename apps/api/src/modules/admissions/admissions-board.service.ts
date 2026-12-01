@@ -12,6 +12,7 @@ const SETTLED_STAGES: CaseStage[] = [
   CaseStage.CANCELLED,
   CaseStage.REJECTED,
   CaseStage.ON_HOLD,
+  CaseStage.GKS_NOT_SELECTED,
 ];
 
 const BOARD_CASE_SELECT = {

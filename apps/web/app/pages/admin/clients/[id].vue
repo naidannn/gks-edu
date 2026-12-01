@@ -220,6 +220,8 @@ useHead({
             v-if="tab === 'process'"
             :workspace-case="activeCase"
             @changed="workspace.refresh()"
+            @open="openTab"
+            @select-case="selectedCaseId = $event"
           />
           <CrmClientDocuments
             v-else-if="tab === 'documents'"

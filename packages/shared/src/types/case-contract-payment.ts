@@ -13,6 +13,7 @@ export type CaseStage =
   | 'INVITATION_RECEIVED'
   | 'GKS_ROUND1_PASSED'
   | 'GKS_ROUND2_PASSED'
+  | 'GKS_NOT_SELECTED'
   | 'VISA'
   | 'VISA_APPROVED'
   | 'BALANCE_PAID'

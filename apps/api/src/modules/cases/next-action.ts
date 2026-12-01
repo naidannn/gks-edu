@@ -152,6 +152,15 @@ function resolveAction(snapshot: CaseSnapshot): NextAction {
     case 'GKS_ROUND2_PASSED':
       return paymentAction(snapshot, 'BALANCE', 'Үлдэгдэл төлбөрөө төлөх', 'Та тэтгэлэгт тэнцлээ. Гэрээний дагуу үлдэгдэл төлбөр төлөгдөнө.');
 
+    case 'GKS_NOT_SELECTED':
+      return {
+        key: 'GKS_NOT_SELECTED',
+        actor: 'STAFF',
+        label: 'Тэтгэлгийн хариу: тэнцээгүй',
+        description: 'Энэ удаа тэтгэлэгт тэнцсэнгүй. Нэмэлт сургуулийн талаар зөвлөх тантай холбогдоно.',
+        tab: 'overview',
+      };
+
     case 'VISA':
       return visaAction(snapshot);
 

@@ -4,17 +4,20 @@ import { paginate } from '../../common/dto/pagination.dto.js';
 import { isCrmStaff } from '../../common/constants/roles.js';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user.js';
 import { nextYearlyCode } from '../../common/utils/yearly-code.js';
-import { CaseStage, Prisma, Role, type ServiceType } from '../../prisma/client.js';
+import { CaseChoiceTrack, CaseStage, Prisma, Role, ServiceType } from '../../prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { AdmissionsService } from '../admissions/admissions.service.js';
 import { CLIENT_CONTRACT_SELECT, toClientContract } from '../contracts/client-contract.select.js';
 import { CLIENT_PAYMENT_SELECT, toClientPayment } from '../payments/client-payment.select.js';
-import { CASE_FLOWS, mainLineForward } from './case-flow.js';
+import { caseLine, mainLineForward } from './case-flow.js';
 import { CASE_STAGE_LABELS } from './case-stage-labels.js';
 import type { AssignCaseDto } from './dto/assign-case.dto.js';
 import type { CreateCaseDto } from './dto/create-case.dto.js';
+import type { OpenExtraSchoolDto } from './dto/open-extra-school.dto.js';
+import type { StepBackCaseDto } from './dto/step-back-case.dto.js';
 import type { QueryCasesDto } from './dto/query-cases.dto.js';
 import type { TransitionCaseDto } from './dto/transition-case.dto.js';
+import { type StagePlanInput, allowedStaffTargets, backTarget, stagePlan } from './stage-plan.js';
 import {
   type NormalisedChoice,
   type UniversityChoiceInput,
@@ -39,9 +42,6 @@ export type ReplaceUniversityChoicesInput = {
   universityChoices: readonly UniversityChoiceInput[];
 };
 
-
-/** Ordering of the flow rows that make up the main line; escapes sit at 900+. */
-const MAIN_LINE_MAX_SORT = 900;
 
 /** Everything a screen needs to name a chosen school, in preference order. */
 const CHOICE_INCLUDE = {
@@ -234,21 +234,14 @@ export class CasesService {
   }
 
   /**
-   * The stage sequence for a service, read from `CaseFlowDefinition` rather
-   * than a hardcoded list — the two families order `BALANCE_PAID` differently
-   * around the visa step (§9), and that ordering is data.
+   * The stages one case walks (§5). A GKS case's extra school is covered by the
+   * GKS contract, so its line skips the money stages (`caseLine`).
    *
    * The client portal and the CRM client workspace both draw their stepper
    * from this, so "where is this person" reads the same on both sides.
    */
-  async journey(serviceType: ServiceType): Promise<CaseStage[]> {
-    const rows = await this.prisma.caseFlowDefinition.findMany({
-      where: { serviceType, sortOrder: { lt: MAIN_LINE_MAX_SORT } },
-      orderBy: { sortOrder: 'asc' },
-      select: { fromStage: true, toStage: true },
-    });
-    if (rows.length === 0) return [];
-    return [rows[0]!.fromStage, ...rows.map((row) => row.toStage)];
+  journey(serviceType: ServiceType, covered = false): CaseStage[] {
+    return caseLine(serviceType, covered);
   }
 
   /**
@@ -313,61 +306,189 @@ export class CasesService {
     if (!user) throw new BadRequestException('Идэвхтэй, тохирох эрхтэй ажилтан олдсонгүй');
   }
 
-  /** Staff-triggered move (1C-03) — validated against `CaseFlowDefinition`, never a free-form `PATCH`. */
+  /**
+   * Staff-triggered move (1C-03, 1G-31) — never a free-form `PATCH`.
+   *
+   * The allowed targets are exactly the buttons the process screen draws
+   * ({@link stagePlan}): one step forward, a decision's outcomes, a jump over
+   * steps nobody recorded (never over a payment), resume from a pause onto a
+   * stage the case has been at (1N-06), and the exits. A jump writes one
+   * `CaseTransition` per hop so the trail still says which steps were skipped.
+   */
   async transition(id: string, dto: TransitionCaseDto, actor: AuthenticatedUser) {
-    const found = await this.getOrThrow(id);
+    if (actor.role !== Role.ADMIN && actor.role !== Role.CONSULTANT) {
+      throw new ForbiddenException('Танд энэ шилжилтийг хийх эрх байхгүй');
+    }
+    const { found, input } = await this.planInput(id);
+    const plan = stagePlan(input);
+    const action = [...plan.primary, ...plan.skip, ...plan.exits].find((entry) => entry.toStage === dto.toStage);
 
-    const rule = await this.prisma.caseFlowDefinition.findUnique({
-      where: {
-        serviceType_fromStage_toStage: {
-          serviceType: found.serviceType,
-          fromStage: found.stage,
-          toStage: dto.toStage,
-        },
-      },
-    });
-
-    if (!rule) {
+    if (!action || !allowedStaffTargets(input).has(dto.toStage)) {
+      if (plan.systemStep?.toStage === dto.toStage) {
+        throw new BadRequestException('Энэ шилжилтийг зөвхөн систем автоматаар хийнэ (төлбөр/гэрээ баталгаажсанаар)');
+      }
       throw new BadRequestException(
         `${CASE_STAGE_LABELS[found.stage]} төлөвөөс ${CASE_STAGE_LABELS[dto.toStage]} рүү шилжих боломжгүй`,
       );
     }
-    if (rule.isSystemOnly) {
-      throw new BadRequestException('Энэ шилжилтийг зөвхөн систем автоматаар хийнэ (төлбөр/гэрээ баталгаажсанаар)');
-    }
-    if (rule.allowedRoles.length > 0 && !rule.allowedRoles.includes(actor.role)) {
-      throw new ForbiddenException('Танд энэ шилжилтийг хийх эрх байхгүй');
-    }
-    if (found.stage === CaseStage.ON_HOLD) {
-      await this.assertResumable(found.id, found.serviceType, dto.toStage);
+    const reason = dto.reason?.trim() || null;
+    if (action.reasonRequired && !reason) {
+      throw new BadRequestException(`«${action.label}» үйлдэлд шалтгаан заавал бичнэ үү`);
     }
 
-    await this.writeTransition(this.prisma, found.id, found.stage, dto.toStage, actor.id, dto.reason);
+    if (action.kind === 'SKIP') {
+      const hops = mainLineForward(found.serviceType, found.stage, dto.toStage, input.covered) ?? [dto.toStage];
+      await this.prisma.$transaction(async (tx) => {
+        let fromStage = found.stage;
+        for (const hop of hops) {
+          const hopReason = hop === dto.toStage ? reason : `${reason ? `${reason} ` : ''}(алгассан шат)`;
+          await this.writeTransition(tx, found.id, fromStage, hop, actor.id, hopReason);
+          fromStage = hop;
+        }
+      });
+    } else {
+      await this.writeTransition(this.prisma, found.id, found.stage, dto.toStage, actor.id, reason);
+    }
     return this.prisma.case.findUniqueOrThrow({ where: { id: found.id } });
   }
 
   /**
-   * A paused case resumes where it has been, and nowhere else (1N-06).
-   *
-   * `ON_HOLD` has an edge to every non-system stage of the flow, because staff
-   * decide where the work picks up — but that list is "any stage", and without
-   * this a case parked at `CONTRACT_DRAFT` could come back at `VISA_APPROVED`,
-   * skipping the contract and the money. The trail says where it has actually
-   * been; the flow's own first stage is where every case starts and leaves no
-   * row behind it.
+   * Undo the last move: back to the stage the case came from (1G-31). A wrong
+   * click used to be permanent — the graph has no backward edges — so staff
+   * parked cases at whatever stage was nearest. Never out of a payment or a
+   * signature, nor out of a cancellation ({@link backTarget}).
    */
-  private async assertResumable(caseId: string, serviceType: ServiceType, toStage: CaseStage): Promise<void> {
-    if (CASE_FLOWS[serviceType][0] === toStage) return;
+  async stepBack(id: string, dto: StepBackCaseDto, actor: AuthenticatedUser) {
+    if (actor.role !== Role.ADMIN && actor.role !== Role.CONSULTANT) {
+      throw new ForbiddenException('Танд энэ шилжилтийг хийх эрх байхгүй');
+    }
+    const { found, input } = await this.planInput(id);
+    const target = backTarget(input);
+    if (!target) throw new BadRequestException('Энэ шатнаас буцаах боломжгүй');
 
-    const beenThere = await this.prisma.caseTransition.findFirst({
-      where: { caseId, toStage },
-      select: { id: true },
+    const reason = dto.reason?.trim();
+    await this.writeTransition(this.prisma, found.id, found.stage, target, actor.id, `Буцаасан${reason ? `: ${reason}` : ''}`);
+    return this.prisma.case.findUniqueOrThrow({ where: { id: found.id } });
+  }
+
+  /** What the process screen draws for one case. */
+  async plan(id: string) {
+    return stagePlan((await this.planInput(id)).input);
+  }
+
+  private async planInput(id: string): Promise<{ found: { id: string; stage: CaseStage; serviceType: ServiceType }; input: StagePlanInput }> {
+    const found = await this.prisma.case.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        stage: true,
+        serviceType: true,
+        parentCaseId: true,
+        transitions: { orderBy: { createdAt: 'desc' }, select: { fromStage: true, toStage: true } },
+        extraCases: { where: { stage: { not: CaseStage.CANCELLED } }, select: { id: true } },
+      },
     });
-    if (!beenThere) {
+    if (!found) throw new NotFoundException(`Үйлчилгээ ${id} олдсонгүй`);
+    return {
+      found,
+      input: {
+        serviceType: found.serviceType,
+        stage: found.stage,
+        covered: found.parentCaseId !== null,
+        transitions: found.transitions,
+        liveExtraCases: found.extraCases.length,
+      },
+    };
+  }
+
+  /**
+   * Open the extra school a GKS contract covers (§3.11) as a case of its own.
+   *
+   * The office brokers a second school — usually a degree programme, sometimes
+   * language prep — beside the scholarship, and the student may well leave for
+   * it while the GKS application carries on. As a parallel `Application` on the
+   * GKS case it could not reach a visa or a departure, so it is a case: same
+   * person, its own stage line, no contract or payments (the GKS case carries
+   * them), starting at `DOCUMENTS`. An application already opened for that
+   * school on the GKS case moves over and becomes this case's primary one.
+   */
+  async openExtraSchool(id: string, dto: OpenExtraSchoolDto, actor: AuthenticatedUser) {
+    const parent = await this.prisma.case.findUnique({
+      where: { id },
+      include: {
+        universityChoices: { orderBy: { sortOrder: 'asc' } },
+        extraCases: { where: { stage: { not: CaseStage.CANCELLED } }, select: { id: true } },
+      },
+    });
+    if (!parent) throw new NotFoundException(`Үйлчилгээ ${id} олдсонгүй`);
+    const plan = stagePlan({
+      serviceType: parent.serviceType,
+      stage: parent.stage,
+      covered: parent.parentCaseId !== null,
+      transitions: [],
+      liveExtraCases: parent.extraCases.length,
+    });
+    if (parent.serviceType !== ServiceType.GKS_SCHOLARSHIP || parent.parentCaseId) {
+      throw new BadRequestException('Нэмэлт сургуулийг зөвхөн GKS тэтгэлгийн хэрэг дээр нээнэ');
+    }
+    if (!plan.canOpenExtraSchool) {
       throw new BadRequestException(
-        `Түр зогссон үйлчилгээг "${CASE_STAGE_LABELS[toStage]}" шат руу үргэлжлүүлэх боломжгүй — энэ үйлчилгээ тэр шатанд байгаагүй байна`,
+        parent.extraCases.length > 0
+          ? 'Энэ GKS хэрэгт нэмэлт сургуулийн хэрэг аль хэдийн нээгдсэн байна'
+          : 'Урьдчилгаа төлөгдөөгүй эсвэл хаагдсан хэрэгт нэмэлт сургууль нээх боломжгүй',
       );
     }
+
+    const regularChoice = parent.universityChoices.find((choice) => choice.track === CaseChoiceTrack.REGULAR);
+    const universityId = dto.universityId ?? regularChoice?.universityId ?? null;
+    const programId = dto.programId ?? (universityId === regularChoice?.universityId ? regularChoice?.programId : null) ?? null;
+    const choices = universityId
+      ? normaliseChoices(dto.serviceType, [
+          { universityId, programId, major: dto.major ?? regularChoice?.major ?? null },
+        ])
+      : [];
+    await this.assertChoicesExist(this.prisma, choices);
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const child = await tx.case.create({
+        data: {
+          code: await this.generateCode(tx),
+          userId: parent.userId,
+          serviceType: dto.serviceType,
+          parentCaseId: parent.id,
+          stage: CaseStage.DOCUMENTS,
+          universityId,
+          programId,
+          assignedConsultantId: parent.assignedConsultantId,
+          assignedDocOfficerId: parent.assignedDocOfficerId,
+          universityChoices: choices.length > 0 ? { create: choices } : undefined,
+        },
+      });
+      // The trail starts somewhere: a case that never had a contract of its
+      // own is opened straight onto materials, and says whose contract it is.
+      await tx.caseTransition.create({
+        data: {
+          caseId: child.id,
+          fromStage: CaseStage.CONTRACT_DRAFT,
+          toStage: CaseStage.DOCUMENTS,
+          actorId: actor.id,
+          reason: `${parent.code} GKS гэрээнд хамаарах нэмэлт сургууль`,
+        },
+      });
+
+      // 1E-13 tracked this school as an application on the GKS case; it now
+      // belongs to the case that will carry it to a visa.
+      if (universityId) {
+        const existing = await tx.application.findFirst({ where: { caseId: parent.id, universityId } });
+        if (existing) {
+          await tx.application.update({ where: { id: existing.id }, data: { caseId: child.id, isPrimary: true } });
+        }
+      }
+      return child;
+    });
+
+    this.logger.log(`${parent.code}: нэмэлт сургуулийн хэрэг ${created.code} нээгдлээ`);
+    return created;
   }
 
   /**
@@ -448,7 +569,7 @@ export class CasesService {
     // it) is otherwise fatal: the case stops moving, and the balance invoice is
     // refused for a stage it never reached (1N-27). Walk the gap instead, one
     // `CaseTransition` per hop, so the trail says which steps were skipped.
-    const hops = mainLineForward(found.serviceType, found.stage, toStage);
+    const hops = mainLineForward(found.serviceType, found.stage, toStage, found.parentCaseId !== null);
     if (!hops) {
       this.logger.warn(`${found.code}: ${found.stage} -> ${toStage} шилжилт урсгалд алга — үе шат хөдөлгөөгүй үлдлээ`);
       return false;

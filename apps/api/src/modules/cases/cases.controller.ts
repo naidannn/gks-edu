@@ -8,6 +8,8 @@ import type { AuthenticatedUser } from '../../common/types/authenticated-user.js
 import { CasesService } from './cases.service.js';
 import { AssignCaseDto } from './dto/assign-case.dto.js';
 import { CreateCaseDto } from './dto/create-case.dto.js';
+import { OpenExtraSchoolDto } from './dto/open-extra-school.dto.js';
+import { StepBackCaseDto } from './dto/step-back-case.dto.js';
 import { QueryCasesDto } from './dto/query-cases.dto.js';
 import { ReplaceUniversityChoicesDto } from './dto/replace-university-choices.dto.js';
 import { TransitionCaseDto } from './dto/transition-case.dto.js';
@@ -54,6 +56,31 @@ export class CasesController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.cases.transition(id, dto, user);
+  }
+
+  @Get(':id/plan')
+  @Roles(...STAFF_ROLES)
+  @ApiOperation({ summary: 'The moves available from the case`s current stage, as buttons (1G-31)' })
+  plan(@Param('id', ParseUUIDPipe) id: string) {
+    return this.cases.plan(id);
+  }
+
+  @Post(':id/step-back')
+  @Roles(...STAFF_ROLES)
+  @ApiOperation({ summary: 'Undo the last stage move — back to the stage the case came from (1G-31)' })
+  stepBack(@Param('id', ParseUUIDPipe) id: string, @Body() dto: StepBackCaseDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.cases.stepBack(id, dto, user);
+  }
+
+  @Post(':id/extra-school')
+  @Roles(...STAFF_ROLES)
+  @ApiOperation({ summary: 'Open the extra school a GKS contract covers as a linked case (1G-32)' })
+  openExtraSchool(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: OpenExtraSchoolDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.cases.openExtraSchool(id, dto, user);
   }
 
   @Patch(':id/universities')

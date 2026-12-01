@@ -29,7 +29,15 @@ function prismaStub(overrides: {
 
   const prisma = {
     case: {
-      findUnique: vi.fn().mockResolvedValue(found),
+      // `planInput` selects the trail with the row; the order is newest first.
+      findUnique: vi.fn().mockImplementation(() =>
+        Promise.resolve({
+          ...found,
+          parentCaseId: null,
+          transitions: [...visited].reverse().map((toStage) => ({ fromStage: CaseStage.DOCUMENTS, toStage })),
+          extraCases: [],
+        }),
+      ),
       findUniqueOrThrow: vi.fn().mockImplementation(() => Promise.resolve(found)),
       updateMany: vi.fn().mockImplementation(({ where, data }: { where: { stage: CaseStage }; data: { stage: CaseStage } }) => {
         if (found.stage !== where.stage) return Promise.resolve({ count: 0 });
@@ -63,42 +71,40 @@ function admissionsStub() {
   } as unknown as AdmissionsService;
 }
 
-describe('CasesService.transition (1C-03)', () => {
-  it('applies a manually-allowed transition and logs it under the acting staff member', async () => {
-    const prisma = prismaStub({
-      flowRule: { allowedRoles: [Role.ADMIN, Role.CONSULTANT], isSystemOnly: false },
-    });
+describe('CasesService.transition (1C-03, 1G-31)', () => {
+  it('applies a move the process screen offers and logs it under the acting staff member', async () => {
+    const prisma = prismaStub({ gksCase: { stage: CaseStage.DOCUMENTS }, visitedStages: [CaseStage.DOCUMENTS] });
     const service = new CasesService(prisma, admissionsStub());
 
-    await service.transition('case-1', { toStage: CaseStage.ON_HOLD }, consultant);
+    await service.transition('case-1', { toStage: CaseStage.APPLICATION_SUBMITTED }, consultant);
 
     // Conditional on the stage that was read: two staff clicking the same
     // button must not both apply it (1N-14).
     expect(prisma.case.updateMany).toHaveBeenCalledWith({
-      where: { id: 'case-1', stage: CaseStage.CONTRACT_DRAFT },
-      data: { stage: CaseStage.ON_HOLD },
+      where: { id: 'case-1', stage: CaseStage.DOCUMENTS },
+      data: { stage: CaseStage.APPLICATION_SUBMITTED },
     });
     expect(prisma.caseTransition.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ caseId: 'case-1', toStage: CaseStage.ON_HOLD, actorId: 'staff-1' }),
+      data: expect.objectContaining({ caseId: 'case-1', toStage: CaseStage.APPLICATION_SUBMITTED, actorId: 'staff-1' }),
     });
     // The stage and its trail entry are one fact, so they are one transaction.
     expect(prisma.$transaction).toHaveBeenCalled();
   });
 
   it('refuses a second click that arrives after the case has already moved', async () => {
-    const prisma = prismaStub({ flowRule: { allowedRoles: [Role.CONSULTANT], isSystemOnly: false } });
+    const prisma = prismaStub({ gksCase: { stage: CaseStage.DOCUMENTS } });
     const service = new CasesService(prisma, admissionsStub());
     // Somebody else's write landed between our read and our own.
     prisma.case.updateMany.mockResolvedValue({ count: 0 });
 
-    await expect(service.transition('case-1', { toStage: CaseStage.ON_HOLD }, consultant)).rejects.toThrow(
-      ConflictException,
-    );
+    await expect(
+      service.transition('case-1', { toStage: CaseStage.APPLICATION_SUBMITTED }, consultant),
+    ).rejects.toThrow(ConflictException);
     expect(prisma.caseTransition.create).not.toHaveBeenCalled();
   });
 
-  it('rejects a stage with no CaseFlowDefinition row', async () => {
-    const prisma = prismaStub({ flowRule: null });
+  it('rejects a stage the screen would not offer — no jumping to the end', async () => {
+    const prisma = prismaStub({ gksCase: { stage: CaseStage.DOCUMENTS } });
     const service = new CasesService(prisma, admissionsStub());
 
     await expect(service.transition('case-1', { toStage: CaseStage.COMPLETED }, consultant)).rejects.toThrow(
@@ -107,23 +113,89 @@ describe('CasesService.transition (1C-03)', () => {
     expect(prisma.case.updateMany).not.toHaveBeenCalled();
   });
 
-  it('rejects a system-only edge even for an admin — payment/contract signing must drive it', async () => {
-    const prisma = prismaStub({ flowRule: { allowedRoles: [], isSystemOnly: true } });
+  it('rejects a system-only step even for an admin — payment/contract signing must drive it', async () => {
+    const prisma = prismaStub({ gksCase: { stage: CaseStage.CONTRACT_SIGNED } });
     const service = new CasesService(prisma, admissionsStub());
 
     await expect(
-      service.transition('case-1', { toStage: CaseStage.PREPAYMENT_PAID }, consultant),
+      service.transition('case-1', { toStage: CaseStage.PREPAYMENT_PAID }, { ...consultant, role: Role.ADMIN }),
     ).rejects.toThrow(BadRequestException);
     expect(prisma.case.updateMany).not.toHaveBeenCalled();
   });
 
-  it("rejects a role that isn't in the rule's allowedRoles", async () => {
-    const prisma = prismaStub({ flowRule: { allowedRoles: [Role.ADMIN], isSystemOnly: false } });
+  it('rejects a role outside the office staff who run the flow', async () => {
+    const prisma = prismaStub({ gksCase: { stage: CaseStage.DOCUMENTS } });
     const service = new CasesService(prisma, admissionsStub());
 
-    await expect(service.transition('case-1', { toStage: CaseStage.ON_HOLD }, consultant)).rejects.toThrow(
-      ForbiddenException,
+    await expect(
+      service.transition('case-1', { toStage: CaseStage.APPLICATION_SUBMITTED }, { ...consultant, role: Role.DOC_OFFICER }),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('requires a reason to cancel', async () => {
+    const prisma = prismaStub({ gksCase: { stage: CaseStage.DOCUMENTS } });
+    const service = new CasesService(prisma, admissionsStub());
+
+    await expect(service.transition('case-1', { toStage: CaseStage.CANCELLED }, consultant)).rejects.toThrow(
+      BadRequestException,
     );
+    await service.transition('case-1', { toStage: CaseStage.CANCELLED, reason: 'Төлбөрөө буцааж авсан' }, consultant);
+    expect(prisma.case.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes one trail row per hop when a recorded step jumps over unrecorded ones', async () => {
+    const prisma = prismaStub({ gksCase: { serviceType: ServiceType.BACHELOR, stage: CaseStage.ADMITTED } });
+    const service = new CasesService(prisma, admissionsStub());
+
+    await service.transition('case-1', { toStage: CaseStage.VISA }, consultant);
+
+    const hops = prisma.caseTransition.create.mock.calls.map(
+      (call) => (call[0] as { data: { toStage: CaseStage; reason: string | null } }).data,
+    );
+    expect(hops.map((hop) => hop.toStage)).toEqual([CaseStage.TUITION_INVOICED, CaseStage.INVITATION_RECEIVED, CaseStage.VISA]);
+    expect(hops[0]!.reason).toBe('(алгассан шат)');
+  });
+
+  it('ends a refused scholarship at GKS_NOT_SELECTED', async () => {
+    const prisma = prismaStub({
+      gksCase: { serviceType: ServiceType.GKS_SCHOLARSHIP, stage: CaseStage.APPLICATION_SUBMITTED },
+    });
+    const service = new CasesService(prisma, admissionsStub());
+
+    await service.transition('case-1', { toStage: CaseStage.GKS_NOT_SELECTED }, consultant);
+
+    expect(prisma.case.updateMany).toHaveBeenCalledWith({
+      where: { id: 'case-1', stage: CaseStage.APPLICATION_SUBMITTED },
+      data: { stage: CaseStage.GKS_NOT_SELECTED },
+    });
+  });
+});
+
+describe('CasesService.stepBack (1G-31)', () => {
+  it('returns the case to the stage it came from, saying so on the trail', async () => {
+    const prisma = prismaStub({
+      gksCase: { serviceType: ServiceType.GKS_SCHOLARSHIP, stage: CaseStage.GKS_ROUND1_PASSED },
+      visitedStages: [CaseStage.GKS_ROUND1_PASSED],
+    });
+    // The stub says every hop came from DOCUMENTS.
+    const service = new CasesService(prisma, admissionsStub());
+
+    await service.stepBack('case-1', { reason: 'Буруу дарсан' }, consultant);
+
+    expect(prisma.case.updateMany).toHaveBeenCalledWith({
+      where: { id: 'case-1', stage: CaseStage.GKS_ROUND1_PASSED },
+      data: { stage: CaseStage.DOCUMENTS },
+    });
+    expect(prisma.caseTransition.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ reason: 'Буцаасан: Буруу дарсан' }),
+    });
+  });
+
+  it('will not undo a payment', async () => {
+    const prisma = prismaStub({ gksCase: { stage: CaseStage.PREPAYMENT_PAID }, visitedStages: [CaseStage.PREPAYMENT_PAID] });
+    const service = new CasesService(prisma, admissionsStub());
+
+    await expect(service.stepBack('case-1', {}, consultant)).rejects.toThrow(BadRequestException);
   });
 });
 
@@ -131,11 +203,7 @@ describe('CasesService.transition — resuming a paused case (1N-06)', () => {
   it('refuses a resume into a stage the case has never been at', async () => {
     // Parked at CONTRACT_DRAFT, so there is no contract and no prepayment
     // behind it — and DOCUMENTS is a stage past both.
-    const prisma = prismaStub({
-      gksCase: { stage: CaseStage.ON_HOLD },
-      flowRule: { allowedRoles: [Role.ADMIN, Role.CONSULTANT], isSystemOnly: false },
-      visitedStages: [CaseStage.ON_HOLD],
-    });
+    const prisma = prismaStub({ gksCase: { stage: CaseStage.ON_HOLD }, visitedStages: [CaseStage.ON_HOLD] });
     const service = new CasesService(prisma, admissionsStub());
 
     await expect(service.transition('case-1', { toStage: CaseStage.DOCUMENTS }, consultant)).rejects.toThrow(
@@ -147,7 +215,6 @@ describe('CasesService.transition — resuming a paused case (1N-06)', () => {
   it('allows a resume into a stage the trail says it was at', async () => {
     const prisma = prismaStub({
       gksCase: { stage: CaseStage.ON_HOLD },
-      flowRule: { allowedRoles: [Role.ADMIN, Role.CONSULTANT], isSystemOnly: false },
       visitedStages: [CaseStage.DOCUMENTS, CaseStage.ON_HOLD],
     });
     const service = new CasesService(prisma, admissionsStub());
@@ -161,11 +228,7 @@ describe('CasesService.transition — resuming a paused case (1N-06)', () => {
   });
 
   it('allows a resume into the stage every case starts at, which leaves no trail row behind it', async () => {
-    const prisma = prismaStub({
-      gksCase: { stage: CaseStage.ON_HOLD },
-      flowRule: { allowedRoles: [Role.ADMIN, Role.CONSULTANT], isSystemOnly: false },
-      visitedStages: [CaseStage.ON_HOLD],
-    });
+    const prisma = prismaStub({ gksCase: { stage: CaseStage.ON_HOLD }, visitedStages: [CaseStage.ON_HOLD] });
     const service = new CasesService(prisma, admissionsStub());
 
     await service.transition('case-1', { toStage: CaseStage.CONTRACT_DRAFT }, consultant);

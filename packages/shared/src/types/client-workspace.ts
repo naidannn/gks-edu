@@ -57,6 +57,35 @@ export interface WorkspaceApplication {
   university: UniversityRef | null;
 }
 
+export interface LinkedCaseRef {
+  id: string;
+  code: string;
+  serviceType: ServiceType;
+  stage: CaseStage;
+}
+
+export type StageActionKind = 'FORWARD' | 'PASS' | 'FAIL' | 'SKIP' | 'RESUME' | 'HOLD' | 'CANCEL' | 'CLOSE';
+
+export interface StageAction {
+  kind: StageActionKind;
+  toStage: CaseStage;
+  label: string;
+  reasonRequired: boolean;
+}
+
+/** What the process tab can do from the current stage (1G-31) — computed on the server. */
+export interface StagePlan {
+  line: CaseStage[];
+  guide: string;
+  guideTab: NextAction['tab'];
+  primary: StageAction[];
+  skip: StageAction[];
+  systemStep: { toStage: CaseStage; label: string; description: string; tab: NextAction['tab'] } | null;
+  back: { toStage: CaseStage; label: string } | null;
+  exits: StageAction[];
+  canOpenExtraSchool: boolean;
+}
+
 /** One of the client's service cycles, decorated for the workspace. */
 export interface WorkspaceCase {
   id: string;
@@ -87,8 +116,15 @@ export interface WorkspaceCase {
   } | null;
   departurePlan: { id: string; departureAt: string | null } | null;
   transitions: CaseTransitionItem[];
-  /** Stage sequence for this service, read from `CaseFlowDefinition` (§5). */
+  /** Stage sequence this case walks (§5); an extra school skips the money stages. */
   journey: CaseStage[];
+  /** Every move available from the current stage, as the process tab's buttons (1G-31). */
+  stagePlan: StagePlan;
+  /** Set on an extra school run under a GKS contract (1G-32). */
+  parentCaseId: string | null;
+  parentCase: LinkedCaseRef | null;
+  /** On a GKS case: the extra-school cases opened beside it. */
+  extraCases: (LinkedCaseRef & { university: UniversityRef | null })[];
   /** Position of `stage` on `journey`, 0–100. */
   progressPercent: number;
   documents: { admission: StageProgress; visa: StageProgress };

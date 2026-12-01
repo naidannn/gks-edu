@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { CaseStage, ContractType, type Prisma, ServiceType } from '../../prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { computeIntakePhase, daysUntil, resolveIntakeDates } from '../admissions/intake-deadline.js';
-import { CASE_FLOWS } from '../cases/case-flow.js';
+import { caseLine } from '../cases/case-flow.js';
 import { CasesService } from '../cases/cases.service.js';
 import { ClientsService } from '../clients/clients.service.js';
 import { CLIENT_CONTRACT_SELECT, toClientContract } from '../contracts/client-contract.select.js';
@@ -253,11 +253,10 @@ export class MeService {
   // ─── Internals ─────────────────────────────────────────────────────────────
 
   private async decorate<T extends Prisma.CaseGetPayload<{ include: typeof CASE_INCLUDE }>>(row: T) {
-    // The journey is `CASE_FLOWS[serviceType]` and nothing else, so the portal
-    // overview no longer pays a query per case for it (1N-52). The staff side
-    // still reads `CaseFlowDefinition`, which is where an office edit to the
-    // graph would show up.
-    const journey = CASE_FLOWS[row.serviceType];
+    // The journey is the case's line in code and nothing else, so the portal
+    // overview pays no query per case for it (1N-52). An extra school under a
+    // GKS contract skips the money stages its GKS case carries (1G-32).
+    const journey = caseLine(row.serviceType, row.parentCaseId !== null);
     const [admissionDocs, visaDocs] = await Promise.all([
       this.documents.progress(row.id, 'ADMISSION'),
       this.documents.progress(row.id, 'VISA'),
