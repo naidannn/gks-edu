@@ -64,13 +64,44 @@ export interface ContractTemplate {
   updatedAt: string;
 }
 
+/** One row of the collateral contract's §2.1 property table (1C-46). */
+export interface CollateralAsset {
+  name: string;
+  owner: string;
+  address: string;
+  certificate: string;
+  registeredBy: string;
+  /** Талуудын тохиролцсон үнэлгээ, ₮. */
+  valuation: number | null;
+}
+
+export type CollateralCurrency = 'USD' | 'KRW' | 'MNT' | 'EUR' | 'CNY';
+
 export interface CollateralContract {
   id: string;
   contractId: string;
   isSigned: boolean;
+  /** The day the pledge is signed — it dates the printed contract. */
   startDate: string | null;
   endDate: string | null;
   filePath: string | null;
+  /** What the printed pledge contract carries (1C-46); null prints a blank line. */
+  number: string | null;
+  pledgorLastName: string | null;
+  pledgorFirstName: string | null;
+  pledgorRegister: string | null;
+  pledgorAddress: string | null;
+  pledgorPhone: string | null;
+  pledgorEmail: string | null;
+  /** Decimal as a string, in `securedCurrency`. */
+  securedAmount: string | null;
+  securedCurrency: CollateralCurrency;
+  assets: CollateralAsset[];
+  /** §2.2 барьцаалбар — null leaves "Тийм / Үгүй" to circle by hand. */
+  pledgeCertificate: boolean | null;
+  copies: number;
+  /** Released when the visa category changed (process step 13). */
+  releasedAt: string | null;
 }
 
 export interface ContractDetail {

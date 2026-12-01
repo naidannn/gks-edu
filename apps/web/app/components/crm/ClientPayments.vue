@@ -129,25 +129,16 @@ function registerPhysical(contractId: string) {
   return act('contract', () => api.post(`/contracts/${contractId}/physical`, body));
 }
 
-// Collateral contract — language prep only, metadata never priced (§5.4).
-const collateral = reactive({ isSigned: false, startDate: '', endDate: '' });
-const collateralFile = ref<File | null>(null);
-watch(
-  () => props.workspaceCase.contract?.collateralContract,
-  (row) => {
-    collateral.isSigned = row?.isSigned ?? false;
-    collateral.startDate = row?.startDate?.slice(0, 10) ?? '';
-    collateral.endDate = row?.endDate?.slice(0, 10) ?? '';
-  },
-  { immediate: true },
-);
-function saveCollateral(contractId: string) {
-  const body = new FormData();
-  body.append('isSigned', String(collateral.isSigned));
-  if (collateral.startDate) body.append('startDate', new Date(collateral.startDate).toISOString());
-  if (collateral.endDate) body.append('endDate', new Date(collateral.endDate).toISOString());
-  if (collateralFile.value) body.append('file', collateralFile.value);
-  return act('contract', () => api.put(`/contracts/${contractId}/collateral`, body));
+/**
+ * Хавсралт №1 (1C-45) — the key-terms memo the client ticks section by
+ * section and signs beside the contract. Printed from here, like the
+ * contract itself; the figures are the contract's snapshot.
+ */
+async function printAppendix(contractId: string) {
+  await act('contract', async () => {
+    const blob = await api.get<Blob>(`/contracts/${contractId}/appendix/print`, { responseType: 'blob' });
+    openPdfBlob(blob, `Гэрээ-${contract.value?.number.replace(/\//g, '-') ?? contractId}-хавсралт-1.pdf`);
+  });
 }
 
 // ── Payments ───────────────────────────────────────────────────────────────
@@ -316,6 +307,15 @@ const needsPhysicalRegistration = computed(
           >
             Хэвлэх
           </DsButton>
+          <DsButton
+            size="sm"
+            variant="secondary"
+            icon-left="printer"
+            :loading="busy"
+            @click="printAppendix(contract.id)"
+          >
+            Хавсралт №1 хэвлэх
+          </DsButton>
           <DsButton size="sm" variant="ghost" @click="showBody = !showBody">
             {{ showBody ? 'Эхийг хаах' : 'Гэрээний эх харах' }}
           </DsButton>
@@ -381,17 +381,14 @@ const needsPhysicalRegistration = computed(
           </DsButton>
         </div>
 
-        <!-- Collateral is metadata only — never priced, never automated (§5.4). -->
-        <div v-if="workspaceCase.serviceType === 'LANGUAGE_PREP'" class="gks-cpay__subform">
-          <h3 class="gks-cpay__subtitle">Барьцааны гэрээ</h3>
-          <label class="gks-cpay__checkbox">
-            <input v-model="collateral.isSigned" type="checkbox"> Байгуулагдсан
-          </label>
-          <DsInput v-model="collateral.startDate" type="date" label="Эхлэх огноо" />
-          <DsInput v-model="collateral.endDate" type="date" label="Дуусах огноо" />
-          <DsFileField v-model="collateralFile" label="Барьцааны гэрээний скан" />
-          <DsButton size="sm" :loading="busy" @click="saveCollateral(contract.id)">Хадгалах</DsButton>
-        </div>
+        <!-- Language prep only: registered and printed here, never priced (§5.4, 1C-46). -->
+        <CrmCollateralContract
+          v-if="workspaceCase.serviceType === 'LANGUAGE_PREP'"
+          :contract-id="contract.id"
+          :collateral="contract.collateralContract ?? null"
+          :client="client"
+          @changed="emit('changed')"
+        />
       </template>
     </DsCard>
 
@@ -507,7 +504,6 @@ const needsPhysicalRegistration = computed(
 .gks-cpay__buttons { display: flex; gap: var(--sp-3); flex-wrap: wrap; margin-bottom: var(--sp-3); }
 .gks-cpay__subform { display: flex; flex-direction: column; gap: var(--sp-3); align-items: flex-start; margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: var(--border-hair) solid var(--line-hairline); }
 .gks-cpay__subtitle { font-size: var(--fs-body-sm); font-weight: var(--fw-semibold); color: var(--text-strong); }
-.gks-cpay__checkbox { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-body-sm); }
 .gks-cpay__muted { font-size: var(--fs-body-sm); color: var(--text-subtle); }
 .gks-cpay__subform--flush { align-items: flex-start; margin-top: 0; padding-top: 0; border-top: none; }
 .gks-cpay__subform--flush > .gks-cpay__grid, .gks-cpay__subform--flush > .gks-field { align-self: stretch; }

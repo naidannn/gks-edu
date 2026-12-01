@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { Injectable } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
 import { type ContractBlock, parseContractBody } from './contract-document.js';
+import type { SheetBlock, SheetParams, SheetTableColumn } from './printable-sheet.js';
 
 const FONT_REGULAR = join(process.cwd(), 'assets/fonts/PTSans-Regular.ttf');
 const FONT_BOLD = join(process.cwd(), 'assets/fonts/PTSans-Bold.ttf');
@@ -46,8 +47,17 @@ function withoutTugrikSign(text: string): string {
 
 /** `1.1 `, `2.6 ` — the clause number is the only bold run inside a clause. */
 const CLAUSE_NUMBER = /^(\d+(?:\.\d+)*\s)(.*)$/s;
-/** `ЗУУЧЛАГЧ:` — the heading of a signature column, set bold like the rest of the caps. */
-const PARTY_LABEL = /^\p{Lu}[\p{Lu}\s]*:$/u;
+/**
+ * `ЗУУЧЛАГЧ:` — the heading of a signature column, set bold like the rest of
+ * the caps. The appendix and the collateral form write theirs without the
+ * colon (`БАРЬЦААЛАГЧ`), so it is optional.
+ */
+const PARTY_LABEL = /^\p{Lu}[\p{Lu}\s]*:?$/u;
+/** The property table of the collateral contract is set a size smaller, as in the Word. */
+const TABLE_FONT_SIZE = 8.5;
+const TABLE_PADDING = 3;
+const BULLET_INDENT = 18;
+const CHECK_BOX = 8;
 
 export interface ContractPdfParams {
   title: string;
@@ -89,10 +99,140 @@ export class ContractPdfService {
       const blocks = parseContractBody(withoutTugrikSign(params.bodyMn));
       blocks.forEach((block, index) => this.drawBlock(doc, block, blocks[index + 1]));
       this.drawSignatureStamp(doc, params);
-      drawRunningMarks(doc, params);
+      drawRunningMarks(doc, `${params.title} №: ${params.number}`);
 
       doc.end();
     });
+  }
+
+  /**
+   * One of the office's fixed forms — the contract appendix (1C-45) or the
+   * collateral contract (1C-46) — on the contract's own page: the same A4
+   * margins, letterhead, clause style, signature table and page marks, so the
+   * three sheets a client signs read as one set.
+   */
+  async renderSheet(params: SheetParams): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      const doc = new PDFDocument({ size: 'A4', margins: MARGIN, bufferPages: true });
+      const chunks: Buffer[] = [];
+      doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+
+      doc.registerFont('body', FONT_REGULAR);
+      doc.registerFont('bold', FONT_BOLD);
+      drawLetterhead(doc);
+
+      doc.fillColor('#000000').font('bold').fontSize(FONT_SIZE);
+      for (const line of params.titleLines) {
+        doc.text(withoutTugrikSign(line), MARGIN.left, doc.y, { width: CONTENT_WIDTH, align: 'center', lineGap: LINE_GAP });
+      }
+      if (params.meta.length) doc.moveDown(1);
+      for (const row of params.meta) {
+        const top = doc.y;
+        doc.font(row.bold ? 'bold' : 'body').text(row.left, MARGIN.left, top, { width: CONTENT_WIDTH / 2, lineGap: LINE_GAP });
+        if (row.right) {
+          doc.font('body').text(row.right, MARGIN.left + CONTENT_WIDTH / 2, top, {
+            width: CONTENT_WIDTH / 2,
+            align: 'right',
+            lineGap: LINE_GAP,
+          });
+        }
+      }
+      doc.x = MARGIN.left;
+      doc.moveDown(1);
+
+      for (const block of params.blocks) this.drawSheetBlock(doc, block);
+      drawRunningMarks(doc, params.runningHead);
+
+      doc.end();
+    });
+  }
+
+  private drawSheetBlock(doc: PDFKit.PDFDocument, block: SheetBlock): void {
+    doc.fillColor('#000000').fontSize(FONT_SIZE);
+    switch (block.kind) {
+      case 'heading':
+        doc.moveDown(0.8);
+        // A heading keeps at least three lines of what it introduces.
+        ensureRoom(doc, doc.currentLineHeight(true) * (1 + KEEP_WITH_NEXT_LINES));
+        doc.font('bold').text(withoutTugrikSign(block.text), MARGIN.left, doc.y, {
+          width: CONTENT_WIDTH,
+          align: 'center',
+          lineGap: LINE_GAP,
+        });
+        doc.moveDown(0.4);
+        return;
+
+      case 'paragraph':
+        this.drawParagraph(doc, withoutTugrikSign(block.text));
+        return;
+
+      case 'bullets':
+        for (const item of block.items) {
+          const text = withoutTugrikSign(item);
+          const options = { width: CONTENT_WIDTH - BULLET_INDENT, align: 'justify' as const, lineGap: LINE_GAP };
+          doc.font('body');
+          ensureRoom(doc, doc.heightOfString(text, options));
+          const top = doc.y;
+          doc.text('•', MARGIN.left + 6, top, { lineBreak: false });
+          doc.text(text, MARGIN.left + BULLET_INDENT, top, options);
+        }
+        return;
+
+      case 'check': {
+        doc.moveDown(0.3);
+        doc.font('body');
+        ensureRoom(doc, doc.currentLineHeight(true));
+        const top = doc.y;
+        doc.lineWidth(0.8).strokeColor('#000000').rect(MARGIN.left + BULLET_INDENT, top + 1.5, CHECK_BOX, CHECK_BOX).stroke();
+        doc.text(block.label, MARGIN.left + BULLET_INDENT + CHECK_BOX + 6, top, { width: CONTENT_WIDTH, lineGap: LINE_GAP });
+        doc.x = MARGIN.left;
+        doc.moveDown(0.3);
+        return;
+      }
+
+      case 'table':
+        this.drawTable(doc, block.columns, block.rows);
+        return;
+
+      case 'parties':
+        this.drawParties(doc, block.columns);
+    }
+  }
+
+  /** A bordered grid, header row bold; a row that would not fit opens a new page whole. */
+  private drawTable(doc: PDFKit.PDFDocument, columns: SheetTableColumn[], rows: string[][]): void {
+    const widths = columns.map((column) => column.width * CONTENT_WIDTH);
+    const cellOptions = (index: number) => ({ width: widths[index]! - TABLE_PADDING * 2, lineGap: 0.5 });
+
+    const drawRow = (cells: string[], bold: boolean): void => {
+      doc.font(bold ? 'bold' : 'body').fontSize(TABLE_FONT_SIZE);
+      const height =
+        Math.max(...cells.map((cell, i) => doc.heightOfString(withoutTugrikSign(cell) || ' ', cellOptions(i))))
+        + TABLE_PADDING * 2;
+      ensureRoom(doc, height);
+
+      const top = doc.y;
+      let x = MARGIN.left;
+      doc.lineWidth(BORDER).strokeColor('#000000');
+      cells.forEach((cell, i) => {
+        doc.rect(x, top, widths[i]!, height).stroke();
+        doc.text(withoutTugrikSign(cell), x + TABLE_PADDING, top + TABLE_PADDING, {
+          ...cellOptions(i),
+          align: bold ? 'center' : 'left',
+        });
+        x += widths[i]!;
+      });
+      doc.x = MARGIN.left;
+      doc.y = top + height;
+    };
+
+    doc.moveDown(0.4);
+    drawRow(columns.map((column) => column.header), true);
+    for (const row of rows) drawRow(row, false);
+    doc.fontSize(FONT_SIZE);
+    doc.moveDown(0.6);
   }
 
   // ─── Blocks ───────────────────────────────────────────────────────────────
@@ -272,6 +412,11 @@ export function strandsHeading(y: number, headingHeight: number, followingHeight
   return y + headingHeight + followingHeight > PAGE.height - MARGIN.bottom;
 }
 
+/** Starts a new page when `height` would not fit above the bottom margin. */
+function ensureRoom(doc: PDFKit.PDFDocument, height: number): void {
+  if (doc.y > MARGIN.top && doc.y + height > PAGE.height - MARGIN.bottom) doc.addPage();
+}
+
 /** The two columns of the signature table are the same height; the taller one sets it. */
 function partiesHeight(doc: PDFKit.PDFDocument, columns: [string[], string[]]): number {
   const textWidth = CONTENT_WIDTH / 2 - CELL_PADDING * 2;
@@ -291,7 +436,7 @@ function partiesHeight(doc: PDFKit.PDFDocument, columns: [string[], string[]]): 
  *
  * `bufferPages` is what lets this run last, once the total is known.
  */
-function drawRunningMarks(doc: PDFKit.PDFDocument, params: ContractPdfParams): void {
+function drawRunningMarks(doc: PDFKit.PDFDocument, head: string): void {
   const { start, count } = doc.bufferedPageRange();
   for (let i = 0; i < count; i += 1) {
     doc.switchToPage(start + i);
@@ -305,7 +450,7 @@ function drawRunningMarks(doc: PDFKit.PDFDocument, params: ContractPdfParams): v
         .font('body')
         .fontSize(8.5)
         .fillColor('#555555')
-        .text(`${params.title} №: ${params.number} — үргэлжлэл`, MARGIN.left, CONTINUATION_BASELINE, {
+        .text(`${head} — үргэлжлэл`, MARGIN.left, CONTINUATION_BASELINE, {
           width: CONTENT_WIDTH,
           lineBreak: false,
         });

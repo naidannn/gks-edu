@@ -87,7 +87,7 @@ Do not restate that here; extend it when infrastructure changes.
 | Хэрэг (үйлчилгээний нэг мөчлөг) | `Case` | central aggregate: one user + one service + one target university |
 | Элсэлтийн улирал | `IntakeTerm` | one school × level × year × month; `IntakeProgramOverride` for a programme on its own calendar |
 | Зуучлалын гэрээ | `Contract` | |
-| Барьцааны гэрээ | `CollateralContract` | metadata only — never priced or automated (`gksedu.md` §5.4) |
+| Барьцааны гэрээ | `CollateralContract` | recorded and printed (1C-46), never priced, invoiced or automated (`gksedu.md` §5.4) |
 | Урьдчилгаа / үлдэгдэл төлбөр | `Payment` kind `PREPAYMENT` / `BALANCE` | |
 | Танхим | `Faculty` | one college of one school (단과대학); a programme may have none |
 | Анги / хөтөлбөр | `UniversityProgram` | one department at one school, with its tuition |

@@ -66,10 +66,23 @@ function groupNumerals(group: number): Numeral[] {
  * fractional price.
  */
 export function amountInWordsMn(value: DecimalLike): string {
+  return spellAmount(value, false);
+}
+
+/**
+ * The same number standing in front of the word it counts —
+ * `нэг сая таван зуун мянган төгрөг`, the way the contract appendix (1C-45)
+ * writes it, where {@link amountInWordsMn} closes the phrase on `мянга`.
+ */
+export function amountInWordsMnAttributive(value: DecimalLike): string {
+  return spellAmount(value, true);
+}
+
+function spellAmount(value: DecimalLike, attributiveEnd: boolean): string {
   const amount = Math.round(toNumber(value));
   if (!Number.isFinite(amount)) return '';
   if (amount === 0) return 'тэг';
-  if (amount < 0) return `хасах ${amountInWordsMn(-amount)}`;
+  if (amount < 0) return `хасах ${spellAmount(-amount, attributiveEnd)}`;
 
   const groups: number[] = [];
   for (let rest = amount; rest > 0; rest = Math.floor(rest / 1000)) groups.push(rest % 1000);
@@ -84,7 +97,11 @@ export function amountInWordsMn(value: DecimalLike): string {
   }
 
   return words
-    .map(([plain, attributive, isScale], i) => (isScale || i === words.length - 1 ? plain : attributive))
+    .map(([plain, attributive, isScale], i) => {
+      const isLast = i === words.length - 1;
+      if (isLast) return attributiveEnd ? attributive : plain;
+      return isScale ? plain : attributive;
+    })
     .join(' ');
 }
 

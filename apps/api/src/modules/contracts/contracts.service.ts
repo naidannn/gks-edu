@@ -27,6 +27,13 @@ import { PricingService } from '../pricing/pricing.service.js';
 import { amountInWordsMnCapitalized } from './amount-words.util.js';
 import { CLIENT_CONTRACT_SELECT, toClientContract } from './client-contract.select.js';
 import { ContractPdfService } from './contract-pdf.service.js';
+import { buildContractAppendix } from './contract-appendix.js';
+import {
+  buildCollateralContract,
+  collateralNumberPrefix,
+  nextCollateralNumber,
+  parseCollateralAssets,
+} from './collateral-contract.document.js';
 import { formatOfficeDateIso, formatOfficeDateSlash, officeDateParts, officeYearBounds } from './office-date.js';
 import { ADULT_AGE, ageOn } from '../clients/dto/client-fields.js';
 import {
@@ -478,6 +485,36 @@ export class ContractsService {
     return { buffer, filename: `Гэрээ-${contract.number.replace(/\//g, '-')}.pdf` };
   }
 
+  /**
+   * Хавсралт №1 — the key-terms memo the client ticks and signs beside the
+   * contract (1C-45). The money is the contract's snapshot and the people
+   * are today's client record, the same split the contract body uses.
+   */
+  async renderAppendix(id: string): Promise<{ buffer: Buffer; filename: string }> {
+    const contract = await this.prisma.contract.findUnique({
+      where: { id },
+      include: { user: { select: { name: true, client: true } } },
+    });
+    if (!contract) throw new NotFoundException(`Гэрээ ${id} олдсонгүй`);
+
+    const client = contract.user.client;
+    const buffer = await this.pdf.renderSheet(
+      buildContractAppendix({
+        contractNumber: contract.number,
+        contractDate: contract.createdAt,
+        money: {
+          totalAmount: contract.totalAmountSnapshot,
+          prepaymentMode: contract.prepaymentModeSnapshot,
+          prepaymentValue: contract.prepaymentValueSnapshot,
+        },
+        client,
+        fallbackName: contract.user.name,
+        signedForByGuardian: Boolean(client && ageOn(client.birthDate) < ADULT_AGE),
+      }),
+    );
+    return { buffer, filename: `Гэрээ-${contract.number.replace(/\//g, '-')}-хавсралт-1.pdf` };
+  }
+
   // ─── Electronic e-sign flow (1C-08) ────────────────────────────────────────
 
   /**
@@ -621,6 +658,8 @@ export class ContractsService {
 
   async upsertCollateral(contractId: string, dto: UpsertCollateralContractDto, fileBuffer?: Buffer) {
     const contract = await this.getOrThrow(contractId);
+    // Parsed before the upload, so a malformed table does not leave a stray file in storage.
+    const data = collateralWriteData(dto);
 
     let filePath: string | undefined;
     if (fileBuffer) {
@@ -628,22 +667,63 @@ export class ContractsService {
       filePath = path;
     }
 
-    return this.prisma.collateralContract.upsert({
-      where: { contractId },
-      create: {
-        contractId,
-        isSigned: dto.isSigned ?? false,
-        startDate: dto.startDate ? new Date(dto.startDate) : null,
-        endDate: dto.endDate ? new Date(dto.endDate) : null,
-        filePath,
-      },
-      update: {
-        ...(dto.isSigned !== undefined ? { isSigned: dto.isSigned } : {}),
-        ...(dto.startDate ? { startDate: new Date(dto.startDate) } : {}),
-        ...(dto.endDate ? { endDate: new Date(dto.endDate) } : {}),
-        ...(filePath ? { filePath } : {}),
-      },
+    // The number is issued once, on the first save — a record from before
+    // 1C-46 that has none gets one the next time it is saved — and never
+    // changes after. The unique index settles a race: the loser takes the next.
+    const kept = contract.collateralContract?.number ?? null;
+    for (let attempt = 0; attempt < NUMBER_ATTEMPTS; attempt += 1) {
+      const number = kept ?? (await this.nextCollateralNumber(new Date(), attempt));
+      const write = { ...data, number, ...(filePath ? { filePath } : {}) };
+      try {
+        return await this.prisma.collateralContract.upsert({
+          where: { contractId },
+          create: { contractId, isSigned: false, ...write },
+          update: write,
+        });
+      } catch (error) {
+        if (kept || !isUniqueViolation(error)) throw error;
+      }
+    }
+    throw new ConflictException('Барьцааны гэрээний дугаар олгох гэж байгаад зөрчилдлөө — дахин оролдоно уу');
+  }
+
+  /** `БГ/26/001` — the next pledge number in the office's current year. */
+  private async nextCollateralNumber(on: Date, attempt: number): Promise<string> {
+    const { year } = officeDateParts(on);
+    const rows = await this.prisma.collateralContract.findMany({
+      where: { number: { startsWith: collateralNumberPrefix(year) } },
+      select: { number: true },
     });
+    return nextCollateralNumber(year, rows.map((row) => row.number), attempt);
+  }
+
+  /** Signed link for the scan of the signed pledge contract (1C-46). */
+  async collateralScanUrl(contractId: string) {
+    const contract = await this.getOrThrow(contractId);
+    const path = contract.collateralContract?.filePath;
+    if (!path) throw new BadRequestException('Барьцааны гэрээний скан хавсрагдаагүй байна');
+    const { token } = this.storage.sign(path);
+    return { downloadUrl: `/api/v1/files/${token}` };
+  }
+
+  /**
+   * The collateral contract as the office's Word form, filled from the record
+   * (1C-46). Rendered on demand and never stored, like the paper contract
+   * (1C-25): the copy worth keeping is the signed scan.
+   */
+  async renderCollateral(contractId: string): Promise<{ buffer: Buffer; filename: string }> {
+    const contract = await this.getOrThrow(contractId);
+    const collateral = contract.collateralContract;
+    if (!collateral) throw new BadRequestException('Барьцааны гэрээний мэдээллийг эхлээд хадгална уу');
+
+    const buffer = await this.pdf.renderSheet(
+      buildCollateralContract({
+        collateral,
+        mainContract: { number: contract.number, date: contract.signedAt ?? contract.createdAt },
+      }),
+    );
+    const name = collateral.number ? collateral.number.replace(/[\\/]/g, '-') : contract.number.replace(/\//g, '-');
+    return { buffer, filename: `Барьцааны-гэрээ-${name}.pdf` };
   }
 
   // ─── Shared internals ───────────────────────────────────────────────────────
@@ -764,6 +844,40 @@ export class ContractsService {
     if (!contract) throw new NotFoundException(`Гэрээ ${id} олдсонгүй`);
     return contract;
   }
+}
+
+// ─── Collateral record ──────────────────────────────────────────────────────
+
+/**
+ * What one save of the collateral form writes (1C-46). A field missing from
+ * the body is left alone; a null clears it — the form sends every field, so a
+ * value wiped on screen is wiped in the record too.
+ */
+type CollateralWrite = Omit<Prisma.CollateralContractUncheckedCreateInput, 'id' | 'contractId' | 'createdAt' | 'updatedAt'>;
+
+export function collateralWriteData(dto: UpsertCollateralContractDto): CollateralWrite {
+  const date = (value: string | null | undefined) => (value === undefined ? undefined : value === null ? null : new Date(value));
+  const data: CollateralWrite = {
+    isSigned: dto.isSigned,
+    startDate: date(dto.startDate),
+    endDate: date(dto.endDate),
+    releasedAt: date(dto.releasedAt),
+    pledgorLastName: dto.pledgorLastName,
+    pledgorFirstName: dto.pledgorFirstName,
+    pledgorRegister: dto.pledgorRegister,
+    pledgorAddress: dto.pledgorAddress,
+    pledgorPhone: dto.pledgorPhone,
+    pledgorEmail: dto.pledgorEmail,
+    securedAmount: dto.securedAmount,
+    securedCurrency: dto.securedCurrency,
+    pledgeCertificate: dto.pledgeCertificate,
+    copies: dto.copies,
+    assets: dto.assets === undefined ? undefined : (parseCollateralAssets(dto.assets) as unknown as Prisma.InputJsonValue),
+  };
+  if (data.endDate instanceof Date && data.startDate instanceof Date && data.endDate <= data.startDate) {
+    throw new BadRequestException('Дуусах огноо эхлэх огнооноос хойш байх ёстой');
+  }
+  return Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined));
 }
 
 // ─── Template data ──────────────────────────────────────────────────────────

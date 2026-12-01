@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { amountInWordsMn, amountInWordsMnCapitalized } from './amount-words.util.js';
+import { amountInWordsMn, amountInWordsMnAttributive, amountInWordsMnCapitalized } from './amount-words.util.js';
 
 describe('amountInWordsMn', () => {
   it('spells the amounts the signed Word contract carries', () => {
@@ -40,5 +40,19 @@ describe('amountInWordsMn', () => {
   it('capitalises only the first letter', () => {
     expect(amountInWordsMnCapitalized(5_000_000)).toBe('Таван сая');
     expect(amountInWordsMnCapitalized(3_500_000)).toBe('Гурван сая таван зуун мянга');
+  });
+});
+
+describe('amountInWordsMnAttributive (1C-45)', () => {
+  it('keeps the last word attributive, in front of the currency it counts', () => {
+    expect(amountInWordsMnAttributive(1_500_000)).toBe('нэг сая таван зуун мянган');
+    expect(amountInWordsMnAttributive(500_000)).toBe('таван зуун мянган');
+    expect(amountInWordsMnAttributive(1_000_000)).toBe('нэг сая');
+    expect(amountInWordsMnAttributive(10_000)).toBe('арван мянган');
+    expect(amountInWordsMnAttributive(35)).toBe('гучин таван');
+  });
+
+  it('leaves the plain form untouched', () => {
+    expect(amountInWordsMn(1_500_000)).toBe('нэг сая таван зуун мянга');
   });
 });

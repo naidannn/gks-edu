@@ -170,6 +170,29 @@ export class ContractsController {
     return this.contracts.registerPhysical(id, dto, file.buffer);
   }
 
+  @Get(':id/appendix/print')
+  @Roles(...STAFF_ROLES)
+  @ApiProduces('application/pdf')
+  @ApiOperation({ summary: 'Appendix No.1 — the key-terms memo the client ticks and signs (1C-45)' })
+  async printAppendix(@Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response): Promise<StreamableFile> {
+    return pdfResponse(res, id, await this.contracts.renderAppendix(id));
+  }
+
+  @Get(':id/collateral/print')
+  @Roles(...STAFF_ROLES)
+  @ApiProduces('application/pdf')
+  @ApiOperation({ summary: 'The collateral contract filled from its record, rendered on demand (1C-46)' })
+  async printCollateral(@Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response): Promise<StreamableFile> {
+    return pdfResponse(res, id, await this.contracts.renderCollateral(id));
+  }
+
+  @Get(':id/collateral/scan')
+  @Roles(...STAFF_ROLES)
+  @ApiOperation({ summary: 'Signed link for the scan of the signed collateral contract (1C-46)' })
+  collateralScanUrl(@Param('id', ParseUUIDPipe) id: string) {
+    return this.contracts.collateralScanUrl(id);
+  }
+
   @Put(':id/collateral')
   @Roles(...STAFF_ROLES)
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_UPLOAD_BYTES } }))
@@ -182,4 +205,16 @@ export class ContractsController {
   ) {
     return this.contracts.upsertCollateral(id, dto, file?.buffer);
   }
+}
+
+/**
+ * An on-demand PDF, opened inline. The names are Cyrillic, so the quoted form
+ * is an ASCII fallback and `filename*` carries the real one (RFC 5987).
+ */
+function pdfResponse(res: Response, id: string, pdf: { buffer: Buffer; filename: string }): StreamableFile {
+  res.setHeader(
+    'Content-Disposition',
+    `inline; filename="contract-${id}.pdf"; filename*=UTF-8''${encodeURIComponent(pdf.filename)}`,
+  );
+  return new StreamableFile(pdf.buffer, { type: 'application/pdf' });
 }

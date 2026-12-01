@@ -1591,16 +1591,52 @@ model Contract {
   @@map("contracts")
 }
 
-/// Real-estate/asset collateral for language-prep visa-stage risk (gksedu.md §5.4) —
-/// deliberately thin: the appraisal and collateral terms live in the physical document.
+/// Real-estate/asset collateral for language-prep visa-stage risk (gksedu.md §5.4).
+/// Signed after the visa is issued and the balance paid, released when the
+/// student's visa category changes. Since 1C-46 the record carries what the
+/// office's Word pledge contract asks for, so the system prints it — but it is
+/// still never priced, invoiced or wired into the payment module.
 model CollateralContract {
   id         String    @id @default(uuid()) @db.Uuid
   contractId String    @unique @db.Uuid
   contract   Contract  @relation(fields: [contractId], references: [id], onDelete: Cascade)
   isSigned   Boolean   @default(false)
+  /// The day the pledge is signed — it dates the printed contract.
   startDate  DateTime?
+  /// With `startDate`, sets the term in months printed in §1.4.
   endDate    DateTime?
   filePath   String?
+
+  /// `БГ/26/001` — issued by the system on the first save, like the main
+  /// contract's `СГ/26/001`; the sequence restarts every office year.
+  number String? @unique
+
+  /// Барьцаалуулагч — the student, or the parent who owns the property.
+  pledgorLastName  String?
+  pledgorFirstName String?
+  pledgorRegister  String?
+  pledgorAddress   String?
+  pledgorPhone     String?
+  pledgorEmail     String?
+
+  /// The obligation the property stands behind, in its own currency (§1.2,
+  /// "$10,000 хүртэл" in the office's process).
+  securedAmount   Decimal? @db.Decimal(14, 2)
+  securedCurrency String   @default("USD")
+
+  /// §2.1 table rows: `{ name, owner, address, certificate, registeredBy, valuation }`.
+  assets Json @default("[]")
+
+  /// §2.2 — whether a pledge certificate (барьцаалбар) evidences the right;
+  /// null prints "Тийм / Үгүй" to circle by hand.
+  pledgeCertificate Boolean?
+  /// §6.3 — how many originals are signed.
+  copies            Int      @default(2)
+
+  /// The day the pledge was released — the visa category changed, or the
+  /// student came back lawfully (process step 13).
+  releasedAt DateTime?
+
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
 
